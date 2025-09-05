@@ -1,0 +1,9 @@
+# Placeholder for app icon
+# Replace this with actual icon files:
+# - icon.png (512x512 for Linux)
+# - icon.ico (for Windows)  
+# - icon.icns (for macOS)
+
+# For now, create a simple placeholder
+# You can generate proper icons from a 512x512 PNG using online tools
+# or electron-builder's icon conversion features
