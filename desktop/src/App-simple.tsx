@@ -272,6 +272,12 @@ export default function App() {
 
       setRunResult(result);
       
+      // Auto-show HTML report if available (especially useful for failed tests)
+      if (result.reportHtml) {
+        setShowHtmlReport(true);
+        setActiveTab('results');
+      }
+      
       if (result.success) {
         toast.success('Collection executed successfully!');
       } else {
@@ -521,9 +527,6 @@ export default function App() {
                           </span>
                           <span className="font-medium text-gray-900 truncate">{request.name}</span>
                         </div>
-                        <div className="text-sm text-gray-600 truncate mb-1" title={cleanupUrl(request.url)}>
-                          🌐 {cleanupUrl(request.url)}
-                        </div>
                         {request.folder !== 'root' && (
                           <div className="text-xs text-gray-500 flex items-center">
                             <FolderOpen className="h-3 w-3 mr-1" />
@@ -669,15 +672,6 @@ export default function App() {
                         </span>
                       </div>
                     </div>
-
-                    {runResult.output && (
-                      <div>
-                        <h4 className="font-medium text-gray-900 mb-2">Output:</h4>
-                        <pre className="bg-gray-50 p-3 rounded-lg text-sm overflow-auto max-h-96 whitespace-pre-wrap">
-                          {runResult.output}
-                        </pre>
-                      </div>
-                    )}
 
                     {(runResult.output || runResult.reportHtml) && (
                       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

@@ -497,13 +497,27 @@ ipcMain.handle('run-collection', async (event, { collectionPath, environment, it
     const reportPath = path.join(os.tmpdir(), `bruno-report-${Date.now()}.html`);
     args.push('--reporter-html', reportPath);
     
-    const result = await runBrunoCommand(args);
+    let result;
+    let success = true;
+    let errorMessage = '';
+    
+    try {
+      result = await runBrunoCommand(args);
+    } catch (error) {
+      console.error('Error running collection:', error);
+      success = false;
+      errorMessage = error.message;
+      // Even if the command failed, we might still have a report
+      result = { stdout: '', stderr: error.message };
+    }
     
     // Read the generated HTML report so the renderer can display it directly
+    // This works even when tests fail, as Bruno still generates the report
     let reportHtml = '';
     try {
       if (fs.existsSync(reportPath)) {
         reportHtml = fs.readFileSync(reportPath, 'utf8');
+        console.log('✅ HTML report read successfully');
       } else {
         console.warn('⚠️ Report file not found at expected path:', reportPath);
       }
@@ -512,17 +526,11 @@ ipcMain.handle('run-collection', async (event, { collectionPath, environment, it
     }
 
     return {
-      success: true,
+      success: success,
       output: result.stdout,
-      error: result.stderr,
+      error: result.stderr || errorMessage,
       reportPath,
       reportHtml
-    };
-  } catch (error) {
-    console.error('Error running collection:', error);
-    return {
-      success: false,
-      error: error.message
     };
   } finally {
     // Clean up temporary collection if it was created
