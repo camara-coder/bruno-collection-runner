@@ -1,17 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { Play, CheckCircle, XCircle, AlertTriangle, FolderOpen } from 'lucide-react';
+import { Play, CheckCircle, XCircle, AlertTriangle, FolderOpen, Settings, FileText, BarChart3 } from 'lucide-react';
+
+interface Request {
+  name: string;
+  method: string;
+  url: string;
+  file: string;
+  folder: string;
+  path: string;
+}
 
 interface Collection {
   name: string;
   path: string;
   version: string;
+  requests?: Request[];
+  requestCount?: number;
 }
 
 interface RunResult {
   success: boolean;
   output?: string;
   error?: string;
+  reportPath?: string;
+  reportHtml?: string;
 }
 
 // Declare global electronAPI
@@ -21,18 +34,61 @@ declare global {
       checkBrunoCLI: () => Promise<{ available: boolean; error?: string }>;
       listCollections: (customPath?: string) => Promise<{ collections: Collection[]; error?: string }>;
       selectCollectionsFolder: () => Promise<{ canceled?: boolean; path?: string; collections?: Collection[]; error?: string }>;
+      selectDataFile: () => Promise<{ canceled?: boolean; path?: string; type?: 'csv' | 'json'; error?: string }>;
       runCollection: (options: {
         collectionPath: string;
         environment?: string;
         iterations?: number;
+        selectedRequests?: string[];
+        dataFilePath?: string;
+        dataFileType?: 'csv' | 'json';
       }) => Promise<RunResult>;
     };
   }
 }
 
+// Utility function to truncate long paths for better UI display
+const truncatePath = (path: string, maxLength: number = 50): string => {
+  if (path.length <= maxLength) return path;
+  
+  const parts = path.split(/[/\\]/);
+  if (parts.length <= 2) return path;
+  
+  // Show first part (drive/root) and last 2 parts
+  const start = parts[0];
+  const end = parts.slice(-2).join('/');
+  return `${start}/.../${end}`;
+};
+
+// Utility function to get a nice display name for collections folder
+const getFolderDisplayName = (path: string): string => {
+  if (path.includes('OneDrive')) return '📁 OneDrive/Documents/bruno';
+  if (path.includes('Documents')) return '📁 Documents/bruno';
+  return `📁 ${truncatePath(path, 40)}`;
+};
+
+// Utility function to clean up URLs and remove any JSON artifacts
+const cleanupUrl = (url: string): string => {
+  if (!url) return 'No URL specified';
+  
+  // Remove any trailing brackets, braces, or other artifacts
+  let cleaned = url.replace(/[{}[\]]+$/, '').trim();
+  
+  // Remove any leading/trailing whitespace and artifacts
+  cleaned = cleaned.replace(/^[{}[\]]+/, '').replace(/[{}[\]]+$/, '').trim();
+  
+  // If it's just artifacts or empty, return placeholder
+  if (!cleaned || /^[{}[\]]*$/.test(cleaned)) {
+    return 'No URL specified';
+  }
+  
+  return cleaned;
+};
+
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [selectedCollection, setSelectedCollection] = useState<Collection | null>(null);
+  const [selectedRequests, setSelectedRequests] = useState<Set<string>>(new Set());
   const [brunoCLIAvailable, setBrunoCLIAvailable] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
@@ -40,6 +96,9 @@ export default function App() {
   const [environment, setEnvironment] = useState('');
   const [loading, setLoading] = useState(true);
   const [collectionsFolder, setCollectionsFolder] = useState<string>('');
+  const [dataFile, setDataFile] = useState<{path: string, type: 'csv' | 'json'} | null>(null);
+  const [activeTab, setActiveTab] = useState<'setup' | 'results'>('setup');
+  const [showHtmlReport, setShowHtmlReport] = useState(false);
 
   // Load data on startup
   useEffect(() => {
@@ -116,9 +175,75 @@ export default function App() {
     }
   };
 
+  // Handle request selection
+  const handleRequestToggle = (requestPath: string) => {
+    const newSelected = new Set(selectedRequests);
+    if (newSelected.has(requestPath)) {
+      newSelected.delete(requestPath);
+    } else {
+      newSelected.add(requestPath);
+    }
+    setSelectedRequests(newSelected);
+  };
+
+  // Select all requests in current collection
+  const handleSelectAllRequests = () => {
+    if (!selectedCollection?.requests) return;
+    
+    const allRequestPaths = new Set(selectedCollection.requests.map(req => req.path));
+    setSelectedRequests(allRequestPaths);
+  };
+
+  // Clear all selected requests
+  const handleClearAllRequests = () => {
+    setSelectedRequests(new Set());
+  };
+
+  // Reset selected requests when collection changes
+  const handleCollectionChange = (collection: Collection) => {
+    setSelectedCollection(collection);
+    setSelectedRequests(new Set()); // Clear selections when switching collections
+    setRunResult(null); // Clear previous results
+  };
+
+  // Handle data file selection
+  const handleSelectDataFile = async () => {
+    try {
+      const result = await window.electronAPI.selectDataFile();
+      
+      if (result.canceled) {
+        return; // User canceled the dialog
+      }
+      
+      if (result.error) {
+        toast.error(`Error selecting data file: ${result.error}`);
+        return;
+      }
+      
+      if (result.path && result.type) {
+        setDataFile({ path: result.path, type: result.type });
+        toast.success(`Selected ${result.type.toUpperCase()} data file: ${result.path.split(/[/\\]/).pop()}`);
+      }
+    } catch (error) {
+      console.error('Error selecting data file:', error);
+      toast.error('Failed to select data file');
+    }
+  };
+
+  // Clear selected data file
+  const handleClearDataFile = () => {
+    setDataFile(null);
+    toast('Data file cleared');
+  };
+
   const handleRunCollection = async () => {
     if (!selectedCollection) {
       toast.error('Please select a collection first');
+      return;
+    }
+
+    if (selectedRequests.size === 0) {
+      toast.error('Please select at least one request to execute');
       return;
     }
 
@@ -133,10 +258,16 @@ export default function App() {
     try {
       toast('Starting collection execution...');
       
+      // Get the selected request file paths
+      const selectedRequestPaths = Array.from(selectedRequests);
+      
       const result = await window.electronAPI.runCollection({
         collectionPath: selectedCollection.path,
         environment: environment || undefined,
-        iterations: iterations
+        iterations: iterations,
+        selectedRequests: selectedRequestPaths,
+        dataFilePath: dataFile?.path,
+        dataFileType: dataFile?.type
       });
 
       setRunResult(result);
@@ -170,46 +301,60 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 p-8">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50">
       <Toaster position="top-right" />
       
-      <div className="max-w-4xl mx-auto">
-        <h1 className="text-3xl font-bold text-gray-900 mb-8">Bruno Collection Runner</h1>
+      <div className="max-w-7xl mx-auto px-6 py-8">
+        {/* Header */}
+        <div className="mb-8">
+          <h1 className="text-4xl font-bold text-gray-900 mb-2">Bruno Collection Runner</h1>
+          <p className="text-gray-600">Execute and monitor your Bruno API collections with ease</p>
+        </div>
         
         {/* Status Bar */}
-        <div className="bg-white rounded-lg shadow p-4 mb-6">
+        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-8">
           <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-4">
+            <div className="flex items-center space-x-6">
               <div className="flex items-center">
                 {brunoCLIAvailable ? (
-                  <CheckCircle className="h-5 w-5 text-green-500 mr-2" />
+                  <CheckCircle className="h-6 w-6 text-green-500 mr-3" />
                 ) : (
-                  <XCircle className="h-5 w-5 text-red-500 mr-2" />
+                  <XCircle className="h-6 w-6 text-red-500 mr-3" />
                 )}
-                <span className="text-sm text-gray-600">
-                  Bruno CLI: {brunoCLIAvailable ? 'Available' : 'Unavailable'}
-                </span>
+                <div>
+                  <span className="text-sm font-medium text-gray-900">
+                    Bruno CLI: {brunoCLIAvailable ? 'Available' : 'Unavailable'}
+                  </span>
+                  <p className="text-xs text-gray-500">
+                    {brunoCLIAvailable ? 'Ready to execute collections' : 'Please install Bruno CLI'}
+                  </p>
+                </div>
               </div>
               
               <div className="flex items-center">
-                <AlertTriangle className="h-5 w-5 text-blue-500 mr-2" />
-                <span className="text-sm text-gray-600">
-                  Collections: {collections.length}
-                </span>
+                <AlertTriangle className="h-6 w-6 text-blue-500 mr-3" />
+                <div>
+                  <span className="text-sm font-medium text-gray-900">
+                    Collections: {collections.length}
+                  </span>
+                  <p className="text-xs text-gray-500">
+                    {collections.length > 0 ? 'Collections loaded' : 'No collections found'}
+                  </p>
+                </div>
               </div>
             </div>
             
-            <div className="flex space-x-2">
+            <div className="flex space-x-3">
               <button
                 onClick={handleSelectFolder}
-                className="flex items-center px-3 py-1 text-sm bg-blue-100 text-blue-700 rounded hover:bg-blue-200"
+                className="flex items-center px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
               >
-                <FolderOpen className="h-4 w-4 mr-1" />
+                <FolderOpen className="h-4 w-4 mr-2" />
                 Select Folder
               </button>
               <button
                 onClick={() => loadData()}
-                className="px-3 py-1 text-sm bg-gray-200 text-gray-700 rounded hover:bg-gray-300"
+                className="flex items-center px-4 py-2 text-sm bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors shadow-sm"
               >
                 Refresh
               </button>
@@ -218,23 +363,56 @@ export default function App() {
           
           {/* Current Collections Folder */}
           {collectionsFolder && (
-            <div className="mt-3 pt-3 border-t border-gray-200">
+            <div className="mt-4 pt-4 border-t border-gray-200">
               <div className="flex items-center">
-                <FolderOpen className="h-4 w-4 text-gray-500 mr-2" />
                 <span className="text-sm text-gray-600">
-                  Collections folder: <span className="font-mono text-xs bg-gray-100 px-2 py-1 rounded">{collectionsFolder}</span>
+                  📂 Collections from: <span className="font-medium text-gray-800">{getFolderDisplayName(collectionsFolder)}</span>
                 </span>
               </div>
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Left Column - Configuration */}
-          <div className="space-y-6">
+        {/* Main Content */}
+        <div className="bg-white rounded-xl shadow-lg border border-gray-200 overflow-hidden">
+          {/* Tab Navigation */}
+          <div className="border-b border-gray-200 bg-gray-50">
+            <nav className="flex space-x-8 px-6">
+              <button
+                onClick={() => setActiveTab('setup')}
+                className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors ${
+                  activeTab === 'setup'
+                    ? 'border-blue-500 text-blue-600'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                <Settings className="h-4 w-4 inline mr-2" />
+                Setup & Execute
+              </button>
+              <button
+                onClick={() => setActiveTab('results')}
+                className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors ${
+                  activeTab === 'results'
+                    ? 'border-blue-500 text-blue-600'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+                disabled={!runResult}
+              >
+                <BarChart3 className="h-4 w-4 inline mr-2" />
+                Results {runResult && `(${runResult.success ? 'Success' : 'Failed'})`}
+              </button>
+            </nav>
+          </div>
+
+          {/* Tab Content */}
+          <div className="p-6">
+            {activeTab === 'setup' ? (
+              <div className="space-y-8">
+                {/* Left Column - Configuration */}
+                <div className="space-y-6">
             {/* Collection Selection */}
-            <div className="bg-white rounded-lg shadow p-6">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">Select Collection</h3>
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+              <h3 className="text-lg font-semibold text-gray-900 mb-4">📚 Select Collection</h3>
               
               {collections.length === 0 ? (
                 <p className="text-gray-500 text-sm">
@@ -245,19 +423,35 @@ export default function App() {
                   {collections.map((collection) => (
                     <label
                       key={collection.path}
-                      className="flex items-center p-3 border rounded-lg cursor-pointer hover:bg-gray-50"
+                      className={`flex items-center p-4 border-2 rounded-lg cursor-pointer transition-all duration-200 ${
+                        selectedCollection?.path === collection.path 
+                          ? 'border-blue-500 bg-blue-50 shadow-md' 
+                          : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
+                      }`}
                     >
                       <input
                         type="radio"
                         name="collection"
                         value={collection.path}
                         checked={selectedCollection?.path === collection.path}
-                        onChange={() => setSelectedCollection(collection)}
-                        className="mr-3"
+                        onChange={() => handleCollectionChange(collection)}
+                        className="mr-4 h-4 w-4 text-blue-600"
                       />
-                      <div>
-                        <div className="font-medium text-gray-900">{collection.name}</div>
-                        <div className="text-sm text-gray-500">{collection.path}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between">
+                          <div className="font-semibold text-gray-900 truncate">{collection.name}</div>
+                          {collection.requestCount !== undefined && (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 ml-2 flex-shrink-0">
+                              {collection.requestCount} request{collection.requestCount !== 1 ? 's' : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm text-gray-500 truncate mt-1" title={collection.path}>
+                          {truncatePath(collection.path)}
+                        </div>
+                        <div className="text-xs text-gray-400 mt-1">
+                          v{collection.version}
+                        </div>
                       </div>
                     </label>
                   ))}
@@ -265,10 +459,94 @@ export default function App() {
               )}
             </div>
 
+            {/* Request List */}
+            {selectedCollection && selectedCollection.requests && selectedCollection.requests.length > 0 && (
+              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-lg font-semibold text-gray-900">
+                    📋 Select Requests to Execute
+                  </h3>
+                  <span className="text-sm text-gray-500">
+                    {selectedRequests.size} of {selectedCollection.requests.length} selected
+                  </span>
+                </div>
+
+                {/* Selection Controls */}
+                <div className="flex items-center space-x-3 mb-4 pb-3 border-b border-gray-200">
+                  <button
+                    onClick={handleSelectAllRequests}
+                    className="text-sm text-blue-600 hover:text-blue-800 font-medium"
+                  >
+                    ✅ Select All
+                  </button>
+                  <span className="text-gray-300">|</span>
+                  <button
+                    onClick={handleClearAllRequests}
+                    className="text-sm text-gray-600 hover:text-gray-800 font-medium"
+                  >
+                    ❌ Clear All
+                  </button>
+                </div>
+                
+                <div className="space-y-3 max-h-80 overflow-y-auto pr-2">
+                  {selectedCollection.requests.map((request, index) => (
+                    <div 
+                      key={`${request.path}-${index}`} 
+                      className={`flex items-start p-3 rounded-lg border-2 transition-all duration-200 cursor-pointer ${
+                        selectedRequests.has(request.path)
+                          ? 'bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-300 shadow-sm'
+                          : 'bg-gradient-to-r from-gray-50 to-gray-100 border-gray-200 hover:shadow-sm'
+                      }`}
+                      onClick={() => handleRequestToggle(request.path)}
+                    >
+                      <div className="flex items-center mr-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedRequests.has(request.path)}
+                          onChange={() => handleRequestToggle(request.path)}
+                          className="h-4 w-4 text-blue-600 rounded focus:ring-blue-500"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center space-x-3 mb-2">
+                          <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wide ${
+                            request.method === 'GET' ? 'bg-green-100 text-green-700 border border-green-200' :
+                            request.method === 'POST' ? 'bg-blue-100 text-blue-700 border border-blue-200' :
+                            request.method === 'PUT' ? 'bg-orange-100 text-orange-700 border border-orange-200' :
+                            request.method === 'DELETE' ? 'bg-red-100 text-red-700 border border-red-200' :
+                            request.method === 'PATCH' ? 'bg-purple-100 text-purple-700 border border-purple-200' :
+                            'bg-gray-100 text-gray-700 border border-gray-200'
+                          }`}>
+                            {request.method}
+                          </span>
+                          <span className="font-medium text-gray-900 truncate">{request.name}</span>
+                        </div>
+                        <div className="text-sm text-gray-600 truncate mb-1" title={cleanupUrl(request.url)}>
+                          🌐 {cleanupUrl(request.url)}
+                        </div>
+                        {request.folder !== 'root' && (
+                          <div className="text-xs text-gray-500 flex items-center">
+                            <FolderOpen className="h-3 w-3 mr-1" />
+                            {request.folder}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                
+                <div className="mt-4 pt-3 border-t border-gray-200">
+                  <p className="text-xs text-gray-500 text-center">
+                    💡 Only selected requests will be executed when you run the collection
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Execution Settings */}
             {selectedCollection && (
-              <div className="bg-white rounded-lg shadow p-6">
-                <h3 className="text-lg font-medium text-gray-900 mb-4">Execution Settings</h3>
+              <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">⚙️ Execution Settings</h3>
                 
                 <div className="space-y-4">
                   <div>
@@ -297,86 +575,210 @@ export default function App() {
                       className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
-                </div>
-              </div>
-            )}
 
-            {/* Run Button */}
-            {selectedCollection && (
-              <div className="bg-white rounded-lg shadow p-6">
-                <button
-                  onClick={handleRunCollection}
-                  disabled={isRunning || !brunoCLIAvailable}
-                  className={`w-full flex items-center justify-center px-4 py-3 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
-                    isRunning || !brunoCLIAvailable
-                      ? 'bg-gray-400 cursor-not-allowed'
-                      : 'bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500'
-                  }`}
-                >
-                  {isRunning ? (
-                    <>
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                      Running...
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-4 w-4 mr-2" />
-                      Run Collection
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Right Column - Results */}
-          <div>
-            <div className="bg-white rounded-lg shadow p-6">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">Execution Results</h3>
-              
-              {runResult ? (
-                <div className="space-y-4">
-                  <div className={`p-3 rounded-lg ${
-                    runResult.success ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'
-                  }`}>
-                    <div className="flex items-center mb-2">
-                      {runResult.success ? (
-                        <CheckCircle className="h-5 w-5 text-green-500 mr-2" />
-                      ) : (
-                        <XCircle className="h-5 w-5 text-red-500 mr-2" />
-                      )}
-                      <span className={`font-medium ${
-                        runResult.success ? 'text-green-800' : 'text-red-800'
-                      }`}>
-                        {runResult.success ? 'Success' : 'Failed'}
-                      </span>
-                    </div>
+                  {/* Data File Selection */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      📊 Data File (optional)
+                    </label>
+                    {dataFile ? (
+                      <div className="flex items-center justify-between p-3 bg-green-50 border border-green-200 rounded-lg">
+                        <div className="flex items-center space-x-2">
+                          <span className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
+                            dataFile.type === 'csv' ? 'bg-blue-100 text-blue-800' : 'bg-purple-100 text-purple-800'
+                          }`}>
+                            {dataFile.type.toUpperCase()}
+                          </span>
+                          <span className="text-sm text-gray-700 truncate" title={dataFile.path}>
+                            {dataFile.path.split(/[/\\]/).pop()}
+                          </span>
+                        </div>
+                        <button
+                          onClick={handleClearDataFile}
+                          className="text-red-600 hover:text-red-800 text-sm font-medium"
+                        >
+                          ✕ Remove
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={handleSelectDataFile}
+                        className="w-full flex items-center justify-center px-4 py-3 border-2 border-dashed border-gray-300 rounded-lg text-gray-600 hover:border-gray-400 hover:text-gray-700 transition-colors"
+                      >
+                        <span className="mr-2">📁</span>
+                        Select CSV or JSON file
+                      </button>
+                    )}
+                    <p className="text-xs text-gray-500 mt-1">
+                      💡 Use CSV/JSON files to run requests with different data sets
+                    </p>
                   </div>
-                  
-                  {runResult.output && (
-                    <div>
-                      <h4 className="font-medium text-gray-900 mb-2">Output:</h4>
-                      <pre className="bg-gray-50 p-3 rounded-lg text-sm overflow-auto max-h-96 whitespace-pre-wrap">
-                        {runResult.output}
-                      </pre>
-                    </div>
-                  )}
-                  
-                  {runResult.error && (
-                    <div>
-                      <h4 className="font-medium text-red-800 mb-2">Error:</h4>
-                      <pre className="bg-red-50 p-3 rounded-lg text-sm overflow-auto max-h-96 whitespace-pre-wrap text-red-700">
-                        {runResult.error}
-                      </pre>
-                    </div>
-                  )}
                 </div>
-              ) : (
-                <p className="text-gray-500 text-center py-8">
-                  No execution results yet. Run a collection to see results here.
-                </p>
-              )}
-            </div>
+              </div>
+            )}
+
+                {/* Run Button */}
+                {selectedCollection && (
+                  <div className="bg-white rounded-lg shadow p-6">
+                    <button
+                      onClick={handleRunCollection}
+                      disabled={isRunning || !brunoCLIAvailable || selectedRequests.size === 0}
+                      className={`w-full flex items-center justify-center px-6 py-4 border border-transparent text-base font-semibold rounded-lg shadow-lg text-white transform transition-all duration-200 ${
+                        isRunning || !brunoCLIAvailable || selectedRequests.size === 0
+                          ? 'bg-gray-400 cursor-not-allowed'
+                          : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500'
+                      }`}
+                    >
+                      {isRunning ? (
+                        <>
+                          <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white mr-2"></div>
+                          🚀 Running...
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-5 w-5 mr-2" />
+                          {selectedRequests.size === 0 
+                            ? '⚠️ Select Requests First' 
+                            : `▶️ Run ${selectedRequests.size} Request${selectedRequests.size !== 1 ? 's' : ''}`
+                          }
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+              </div>
+            ) : (
+              <div className="bg-white rounded-lg shadow p-6">
+                <h3 className="text-lg font-medium text-gray-900 mb-4">Execution Results</h3>
+                {runResult ? (
+                  <div className="space-y-4">
+                    <div className={`p-3 rounded-lg ${
+                      runResult.success ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'
+                    }`}>
+                      <div className="flex items-center mb-2">
+                        {runResult.success ? (
+                          <CheckCircle className="h-5 w-5 text-green-500 mr-2" />
+                        ) : (
+                          <XCircle className="h-5 w-5 text-red-500 mr-2" />
+                        )}
+                        <span className={`font-medium ${
+                          runResult.success ? 'text-green-800' : 'text-red-800'
+                        }`}>
+                          {runResult.success ? 'Success' : 'Failed'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {runResult.output && (
+                      <div>
+                        <h4 className="font-medium text-gray-900 mb-2">Output:</h4>
+                        <pre className="bg-gray-50 p-3 rounded-lg text-sm overflow-auto max-h-96 whitespace-pre-wrap">
+                          {runResult.output}
+                        </pre>
+                      </div>
+                    )}
+
+                    {(runResult.output || runResult.reportHtml) && (
+                      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="border-b border-gray-200 bg-gray-50">
+                          <nav className="flex">
+                            {runResult.reportHtml && (
+                              <button
+                                onClick={() => setShowHtmlReport(true)}
+                                className={`flex-1 py-4 px-6 text-sm font-medium transition-colors ${
+                                  showHtmlReport
+                                    ? 'bg-blue-50 text-blue-600 border-b-2 border-blue-500'
+                                    : 'text-gray-500 hover:text-gray-700'
+                                }`}
+                              >
+                                <BarChart3 className="h-4 w-4 inline mr-2" />
+                                📊 HTML Report
+                              </button>
+                            )}
+                            {runResult.output && (
+                              <button
+                                onClick={() => setShowHtmlReport(false)}
+                                className={`flex-1 py-4 px-6 text-sm font-medium transition-colors ${
+                                  !showHtmlReport
+                                    ? 'bg-blue-50 text-blue-600 border-b-2 border-blue-500'
+                                    : 'text-gray-500 hover:text-gray-700'
+                                }`}
+                              >
+                                <FileText className="h-4 w-4 inline mr-2" />
+                                📄 Raw Output
+                              </button>
+                            )}
+                          </nav>
+                        </div>
+                        
+                        <div className="p-6">
+                          {showHtmlReport && runResult.reportHtml ? (
+                            <div>
+                              <h4 className="font-semibold text-gray-900 mb-4 text-lg flex items-center">
+                                <BarChart3 className="h-5 w-5 mr-2 text-blue-600" />
+                                Interactive HTML Report
+                              </h4>
+                              <div className="border-2 border-gray-200 rounded-xl overflow-hidden">
+                                <iframe
+                                  title="Bruno HTML Report"
+                                  srcDoc={runResult.reportHtml}
+                                  sandbox="allow-same-origin allow-scripts allow-forms"
+                                  className="w-full h-[700px]"
+                                />
+                              </div>
+                            </div>
+                          ) : runResult.output ? (
+                            <div>
+                              <h4 className="font-semibold text-gray-900 mb-4 text-lg flex items-center">
+                                <FileText className="h-5 w-5 mr-2 text-gray-600" />
+                                Raw CLI Output
+                              </h4>
+                              <div className="bg-gray-900 rounded-xl p-4">
+                                <pre className="text-green-400 text-sm font-mono overflow-auto max-h-96 whitespace-pre-wrap">
+                                  {runResult.output}
+                                </pre>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+
+                    {runResult.error && (
+                      <div className="bg-red-50 border border-red-200 rounded-xl p-6">
+                        <h4 className="font-semibold text-red-800 mb-4 text-lg flex items-center">
+                          <XCircle className="h-5 w-5 mr-2" />
+                          Error Details
+                        </h4>
+                        <div className="bg-red-900 rounded-lg p-4">
+                          <pre className="text-red-200 text-sm font-mono overflow-auto max-h-64 whitespace-pre-wrap">
+                            {runResult.error}
+                          </pre>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-center py-12">
+                    <div className="bg-gray-100 rounded-full w-20 h-20 flex items-center justify-center mx-auto mb-6">
+                      <BarChart3 className="h-10 w-10 text-gray-400" />
+                    </div>
+                    <h3 className="text-xl font-medium text-gray-900 mb-2">No Results Yet</h3>
+                    <p className="text-gray-600 mb-6">
+                      Execute a collection to see detailed results and reports here.
+                    </p>
+                    <button
+                      onClick={() => setActiveTab('setup')}
+                      className="inline-flex items-center px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                    >
+                      <Settings className="h-4 w-4 mr-2" />
+                      Go to Setup
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
