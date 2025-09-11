@@ -100,6 +100,42 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'setup' | 'results'>('setup');
   const [showHtmlReport, setShowHtmlReport] = useState(false);
 
+  // Generate the Bruno CLI command preview
+  const generateCommandPreview = () => {
+    if (!selectedCollection) return '';
+    
+    let cmd = 'bru run';
+    
+    // Add collection path (simplified for display)
+    const collectionName = selectedCollection.name;
+    cmd += ` "${collectionName}"`;
+    
+    // Add environment if specified
+    if (environment.trim()) {
+      cmd += ` --env ${environment}`;
+    }
+    
+    // Add iteration count if > 1
+    if (iterations > 1) {
+      cmd += ` --iteration-count ${iterations}`;
+    }
+    
+    // Add data file if selected
+    if (dataFile) {
+      const fileName = dataFile.path.split(/[/\\]/).pop();
+      if (dataFile.type === 'csv') {
+        cmd += ` --csv-file-path "${fileName}"`;
+      } else if (dataFile.type === 'json') {
+        cmd += ` --json-file-path "${fileName}"`;
+      }
+    }
+    
+    // Add HTML reporter
+    cmd += ' --reporter-html report.html';
+    
+    return cmd;
+  };
+
   // Load data on startup
   useEffect(() => {
     loadData();
@@ -620,11 +656,39 @@ export default function App() {
               </div>
             )}
 
+                {/* Command Preview */}
+                {selectedCollection && selectedRequests.size > 0 && (
+                  <div className="bg-gray-900 rounded-lg border border-gray-700 p-4 font-mono text-sm">
+                    <div className="flex items-center mb-2">
+                      <div className="w-3 h-3 rounded-full bg-red-500 mr-2"></div>
+                      <div className="w-3 h-3 rounded-full bg-yellow-500 mr-2"></div>
+                      <div className="w-3 h-3 rounded-full bg-green-500 mr-4"></div>
+                      <span className="text-gray-400 text-xs font-sans">Command Preview</span>
+                    </div>
+                    <div className="bg-black rounded p-3 border border-gray-800">
+                      <div className="flex items-start">
+                        <span className="text-green-400 mr-2 flex-shrink-0">$</span>
+                        <span className="text-green-300 break-all">{generateCommandPreview()}</span>
+                      </div>
+                      <div className="text-gray-500 text-xs mt-2 font-sans">
+                        📁 Will execute {selectedRequests.size} selected request{selectedRequests.size !== 1 ? 's' : ''}
+                        {dataFile && ` with ${dataFile.type.toUpperCase()} data`}
+                        {iterations > 1 && ` (${iterations} iterations)`}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Run Button */}
                 {selectedCollection && (
                   <div className="bg-white rounded-lg shadow p-6">
                     <button
-                      onClick={handleRunCollection}
+                      onClick={() => {
+                        handleRunCollection();
+                        if (!isRunning && brunoCLIAvailable && selectedRequests.size > 0) {
+                          setActiveTab('results');
+                        }
+                      }}
                       disabled={isRunning || !brunoCLIAvailable || selectedRequests.size === 0}
                       className={`w-full flex items-center justify-center px-6 py-4 border border-transparent text-base font-semibold rounded-lg shadow-lg text-white transform transition-all duration-200 ${
                         isRunning || !brunoCLIAvailable || selectedRequests.size === 0
